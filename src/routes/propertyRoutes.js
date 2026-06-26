@@ -1,23 +1,29 @@
+// src/routes/propertyRoutes.js
+
 const express = require("express");
-
 const router = express.Router();
+const {
+  createProperty,
+  getAllProperties,
+  getPropertyById,
+  getMyProperties,
+  updateProperty,
+  updatePropertyStatus,
+  deleteProperty,
+  getPropertiesForMap,
+} = require("../controllers/propertyController");
+const { protect, restrictTo } = require("../middleware/authMiddleware");
 
-const propertyController = require("../controllers/propertyController");
-const multerMiddleware = require("../services/multer");
+// ─── Public routes ────────────────────────────────────────────────────────────
+router.get("/",          getAllProperties);
+router.get("/map",       getPropertiesForMap);
+router.get("/:id",       getPropertyById);
 
-router.post(
-  "/create",
-  multerMiddleware.uploadPropertyImages,
-  propertyController.createProperty
-);
-router.get("/", propertyController.getAllProperties);
-router.get("/owner", propertyController.getOwnersProperties);
-router.get("/:id", propertyController.getPropertyById);
-router.put(
-  "/update/:id",
-  multerMiddleware.uploadPropertyImages,
-  propertyController.updateProperty
-);
-router.delete("/delete/:id", propertyController.deleteProperty);
-router.get("/user/:id", propertyController.getUserProperties);
+// ─── Protected routes ─────────────────────────────────────────────────────────
+router.get("/my/listings", protect, restrictTo("OWNER", "ADMIN"), getMyProperties);
+router.post("/",           protect, restrictTo("OWNER", "ADMIN"), createProperty);
+router.put("/:id",         protect, updateProperty);
+router.patch("/:id/status",protect, updatePropertyStatus);
+router.delete("/:id",      protect, deleteProperty);
+
 module.exports = router;

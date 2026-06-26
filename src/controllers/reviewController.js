@@ -1,143 +1,286 @@
-const { PrismaClient } = require("@prisma/client");
+// src/controllers/reviewController.js
 
+const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 
-// create review
-exports.createReview = async (req, res) => {
-  const { propertyId, userId, rating, comment } = req.body;
+// ─── Create Review (USER only) ────────────────────────────────────────────────
 
+const createReview = async (req, res) => {
   try {
+    const { propertyId, rating, comment } = req.body;
+
+    if (!propertyId || !rating || !comment) {
+      return res.status(400).json({
+        status: false,
+        message: "propertyId, rating and comment are required",
+      });
+    }
+
+    const parsedRating = parseInt(rating);
+    if (parsedRating < 1 || parsedRating > 5) {
+      return res.status(400).json({
+        status: false,
+        message: "Rating must be between 1 and 5",
+      });
+    }
+
+    // Check property exists
+    const property = await prisma.property.findUnique({
+      where: { id: parseInt(propertyId) },
+    });
+
+    if (!property) {
+      return res.status(404).json({
+        status: false,
+        message: "Property not found",
+      });
+    }
+
+    // Prevent owner from reviewing their own property
+    if (property.ownerId === req.user.id) {
+      return res.status(400).json({
+        status: false,
+        message: "You cannot review your own property",
+      });
+    }
+
+    // Check if user already reviewed this property
+    const existing = await prisma.review.findUnique({
+      where: {
+        userId_propertyId: {
+          userId: req.user.id,
+          propertyId: parseInt(propertyId),
+        },
+      },
+    });
+
+    if (existing) {
+      return res.status(409).json({
+        status: false,
+        message: "You have already reviewed this property",
+      });
+    }
+
     const review = await prisma.review.create({
       data: {
-        propertyId,
-        userId,
-        rating,
-        comment,
+        rating: parsedRating,
+        comment: comment.trim(),
+        userId: req.user.id,
+        propertyId: parseInt(propertyId),
+      },
+      include: {
+        client: {
+          select: {
+            id: true,
+            name: true,
+            profilePicture: true,
+          },
+        },
       },
     });
 
-    if (!review) {
-      return res.status(500).json({
-        message: "ERROR: review not created",
-      });
-    }
-
-    res.status(201).json({
+    return res.status(201).json({
+      status: true,
+      message: "Review submitted successfully",
       data: review,
-      message: "Review created successfully ...",
     });
-  } catch (err) {
+  } catch (error) {
+    console.error("CreateReview error:", error);
     return res.status(500).json({
-      message: `Server error: ${err.message}`,
+      status: false,
+      message: "Internal server error",
     });
   }
 };
 
-// get all reviews for a property
-exports.getPropertyReviews = async (req, res) => {
-  const { propertyId } = req.params;
+// ─── Get Reviews for a Property (public) ─────────────────────────────────────
 
+const getPropertyReviews = async (req, res) => {
   try {
-    const reviews = await prisma.review.findMany({
-      where: { propertyId: parseInt(propertyId) },
-      include: { user: true }, // Include user details
+    const { id } = req.params;
+    const { page = 1, limit = 10 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const property = await prisma.property.findUnique({
+      where: { id: parseInt(id) },
     });
 
-    if (!reviews || reviews.length === 0) {
+    if (!property) {
       return res.status(404).json({
-        message: "No reviews found for this property",
+        status: false,
+        message: "Property not found",
       });
     }
 
-    res.status(200).json({
-      data: reviews,
-      message: "Reviews retrieved successfully",
+    const [reviews, total] = await Promise.all([
+      prisma.review.findMany({
+        where: { propertyId: parseInt(id) },
+        skip,
+        take: parseInt(limit),
+        orderBy: { createdAt: "desc" },
+        include: {
+          client: {
+            select: {
+              id: true,
+              name: true,
+              profilePicture: true,
+            },
+          },
+        },
+      }),
+      prisma.review.count({ where: { propertyId: parseInt(id) } }),
+    ]);
+
+    // Calculate average rating
+    const allRatings = await prisma.review.findMany({
+      where: { propertyId: parseInt(id) },
+      select: { rating: true },
     });
-  } catch (err) {
+
+    const avgRating =
+      allRatings.length > 0
+        ? allRatings.reduce((sum, r) => sum + r.rating, 0) / allRatings.length
+        : null;
+
+    return res.status(200).json({
+      status: true,
+      message: "Reviews fetched successfully",
+      data: reviews,
+      meta: {
+        avgRating: avgRating ? parseFloat(avgRating.toFixed(1)) : null,
+        total,
+      },
+      pagination: {
+        total,
+        page: parseInt(page),
+        limit: parseInt(limit),
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (error) {
+    console.error("GetPropertyReviews error:", error);
     return res.status(500).json({
-      message: `Server error: ${err.message}`,
+      status: false,
+      message: "Internal server error",
     });
   }
 };
 
-// delete review
-exports.deleteReview = async (req, res) => {
-  const { id } = req.params;
+// ─── Update Review (owner of review only) ────────────────────────────────────
 
+const updateReview = async (req, res) => {
   try {
-    const review = await prisma.review.delete({
+    const { id } = req.params;
+    const { rating, comment } = req.body;
+
+    if (!rating && !comment) {
+      return res.status(400).json({
+        status: false,
+        message: "Provide at least one field to update",
+      });
+    }
+
+    const review = await prisma.review.findUnique({
       where: { id: parseInt(id) },
     });
 
     if (!review) {
       return res.status(404).json({
+        status: false,
         message: "Review not found",
       });
     }
 
-    res.status(200).json({
+    if (review.userId !== req.user.id) {
+      return res.status(403).json({
+        status: false,
+        message: "You can only edit your own reviews",
+      });
+    }
+
+    const data = {};
+    if (rating) {
+      const parsedRating = parseInt(rating);
+      if (parsedRating < 1 || parsedRating > 5) {
+        return res.status(400).json({
+          status: false,
+          message: "Rating must be between 1 and 5",
+        });
+      }
+      data.rating = parsedRating;
+    }
+    if (comment) data.comment = comment.trim();
+
+    const updated = await prisma.review.update({
+      where: { id: parseInt(id) },
+      data,
+      include: {
+        client: {
+          select: {
+            id: true,
+            name: true,
+            profilePicture: true,
+          },
+        },
+      },
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: "Review updated successfully",
+      data: updated,
+    });
+  } catch (error) {
+    console.error("UpdateReview error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
+    });
+  }
+};
+
+// ─── Delete Review (owner of review or ADMIN) ────────────────────────────────
+
+const deleteReview = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const review = await prisma.review.findUnique({
+      where: { id: parseInt(id) },
+    });
+
+    if (!review) {
+      return res.status(404).json({
+        status: false,
+        message: "Review not found",
+      });
+    }
+
+    if (review.userId !== req.user.id && req.user.role !== "ADMIN") {
+      return res.status(403).json({
+        status: false,
+        message: "You do not have permission to delete this review",
+      });
+    }
+
+    await prisma.review.delete({ where: { id: parseInt(id) } });
+
+    return res.status(200).json({
+      status: true,
       message: "Review deleted successfully",
     });
-  } catch (err) {
+  } catch (error) {
+    console.error("DeleteReview error:", error);
     return res.status(500).json({
-      message: `Server error: ${err.message}`,
+      status: false,
+      message: "Internal server error",
     });
   }
 };
 
-//update review
-exports.updateReview = async (req, res) => {
-  const { id } = req.params;
-  const { rating, comment } = req.body;
-
-  try {
-    const review = await prisma.review.update({
-      where: { id: parseInt(id) },
-      data: {
-        rating,
-        comment,
-      },
-    });
-
-    if (!review) {
-      return res.status(404).json({
-        message: "Review not found",
-      });
-    }
-
-    res.status(200).json({
-      data: review,
-      message: "Review updated successfully",
-    });
-  } catch (err) {
-    return res.status(500).json({
-      message: `Server error: ${err.message}`,
-    });
-  }
-};
-//get user reviews
-exports.getUserReviews = async (req, res) => {
-  const { userId } = req.params;
-
-  try {
-    const reviews = await prisma.review.findMany({
-      where: { userId: parseInt(userId) },
-      include: { property: true }, // Include property details
-    });
-
-    if (!reviews || reviews.length === 0) {
-      return res.status(404).json({
-        message: "No reviews found for this user",
-      });
-    }
-
-    res.status(200).json({
-      data: reviews,
-      message: "User reviews retrieved successfully",
-    });
-  } catch (err) {
-    return res.status(500).json({
-      message: `Server error: ${err.message}`,
-    });
-  }
+module.exports = {
+  createReview,
+  getPropertyReviews,
+  updateReview,
+  deleteReview,
 };

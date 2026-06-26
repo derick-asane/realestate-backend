@@ -1,10 +1,21 @@
+// src/routes/reviewRoutes.js
+
 const express = require("express");
-
 const router = express.Router();
+const {
+  createReview,
+  getPropertyReviews,
+  updateReview,
+  deleteReview,
+} = require("../controllers/reviewController");
+const { protect } = require("../middleware/authMiddleware");
 
-const reviewController = require("../controllers/reviewController");
+// ─── Public routes ────────────────────────────────────────────────────────────
+router.get("/:id/reviews",  getPropertyReviews);
 
-router.post("/create/:propertyId", reviewController.createReview);
-router.get("/property/:propertyId", reviewController.getPropertyReviews);
-router.get("/user/:userId", reviewController.getUserReviews);
-router.delete("/delete/:reviewId", reviewController.deleteReview);
+// ─── Protected routes ─────────────────────────────────────────────────────────
+router.post("/",            protect, createReview);
+router.put("/:id",          protect, updateReview);
+router.delete("/:id",       protect, deleteReview);
+
+module.exports = router;

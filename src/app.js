@@ -1,3 +1,5 @@
+// src/app.js
+
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -8,105 +10,99 @@ dotenv.config();
 
 const app = express();
 
+// ─── Core Middleware ──────────────────────────────────────────────────────────
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(
   cors({
-    origin: "*", // Adjust this in production to restrict to your frontend domain
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    origin: process.env.FRONTEND_URL || "*",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
 app.use(helmet());
+
+// ─── Static Files ─────────────────────────────────────────────────────────────
 app.use(
   "/uploads",
   express.static(path.join(__dirname, "../uploads"), {
-    // Set the Cross-Origin-Resource-Policy header for images to 'cross-origin'
-    // This is the direct solution for the ERR_BLOCKED_BY_RESPONSE error
-    setHeaders: (res, path, stat) => {
+    setHeaders: (res) => {
       res.set("Cross-Origin-Resource-Policy", "cross-origin");
     },
   })
 );
 
-// Health check
+// ─── Health Check ─────────────────────────────────────────────────────────────
 app.get("/", (req, res) => {
   res.json({
-    message: "realestate API is running",
+    status: true,
+    message: "RealEstate API is running",
     version: "1.0.0",
     timestamp: new Date().toISOString(),
   });
 });
 
-try {
-  //
-  app.use("/users", require("./routes/userRoutes"));
-  console.log("Users route loaded");
-  app.use("/properties", require("./routes/propertyRoutes"));
-  console.log("Property routes loaded");
-  app.use("/favorite", require("./routes/favoriteRouter"));
-  console.log("Favorite routes loaded");
-} catch (err) {
-  console.error("Error loading user routes:", err.message);
-  console.error("Stack:", err.stack);
-  process.exit(1); // Exit if routes can't be loaded
-}
+// ─── Routes ───────────────────────────────────────────────────────────────────
+app.use("/api/auth",       require("./routes/authRoutes"));
+app.use("/api/users",      require("./routes/userRoutes"));
+app.use("/api/properties", require("./routes/propertyRoutes"));
+app.use("/api/images",     require("./routes/propertyimageRoutes"));
+app.use("/api/favorites",  require("./routes/favoriteRouter"));
+app.use("/api/reviews",    require("./routes/reviewRoutes"));
+app.use("/api/messages",   require("./routes/messageRouter"));
+app.use("/api/appointments", require("./routes/appointmentRoutes"));
+app.use("/api/transactions", require("./routes/transactionRoutes"));
+app.use("/api/reports",    require("./routes/reportRoutes"));
 
-// 404 handle
+// ─── 404 Handler ──────────────────────────────────────────────────────────────
 app.use("*", (req, res) => {
-  res.status(400).json({
+  res.status(404).json({
     status: false,
-    message: "route not found",
+    message: `Route ${req.originalUrl} not found`,
   });
 });
 
-// Error handling middleware
+// ─── Global Error Handler ─────────────────────────────────────────────────────
 app.use((err, req, res, next) => {
   const statusCode = err.statusCode || 500;
-
   const message =
     statusCode === 500
-      ? "internal server error"
-      : err.message || "something went wrong";
+      ? "Internal server error"
+      : err.message || "Something went wrong";
 
-  res.status(500).json({
+  console.error(`[${req.method}] ${req.originalUrl} → ${statusCode}:`, err.message);
+
+  res.status(statusCode).json({
     status: false,
     method: req.method,
-    message: message,
-    status: statusCode,
+    path: req.originalUrl,
+    message,
   });
 });
 
-// CRITICAL: Process-level error handlers to prevent crashes
-process.on("unhandledRejection", (reason, promise) => {
-  console.error("=== UNHANDLED REJECTION ===");
-  console.error("Promise:", promise);
-  console.error("Reason:", reason);
-  // DON'T exit the process - just log it
+// ─── Process Error Handlers ───────────────────────────────────────────────────
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Rejection:", reason);
 });
 
 process.on("uncaughtException", (error) => {
-  console.error("=== UNCAUGHT EXCEPTION ===");
-  console.error("Error:", error);
-  // DON'T exit the process - just log it
+  console.error("Uncaught Exception:", error);
+  process.exit(1);
 });
 
+// ─── Start Server ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`RealEstate server running on port ${PORT}`);
 });
 
-// Graceful shutdown
+// ─── Graceful Shutdown ────────────────────────────────────────────────────────
 process.on("SIGTERM", () => {
   console.log("SIGTERM received, shutting down gracefully");
-  server.close(() => {
-    console.log("Process terminated");
-  });
+  server.close(() => process.exit(0));
 });
 
 process.on("SIGINT", () => {
   console.log("SIGINT received, shutting down gracefully");
-  server.close(() => {
-    console.log("Process terminated");
-  });
+  server.close(() => process.exit(0));
 });

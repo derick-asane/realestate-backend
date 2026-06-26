@@ -1,176 +1,352 @@
+// src/controllers/userController.js
+
 const { PrismaClient } = require("@prisma/client");
+const bcrypt = require("bcryptjs");
+const path = require("path");
+const fs = require("fs");
 
 const prisma = new PrismaClient();
 
-const bcrypt = require("bcrypt");
-const saltRounds = 10; // The cost factor for hashing
-exports.createUser = async (req, res) => {
-  const { name, email, password, phone, role } = req.body;
-  const hashedPassword = await bcrypt.hash(password, saltRounds);
+// ─── Get All Users (ADMIN only) ───────────────────────────────────────────────
 
-  // Email validation
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email)) {
-    return res.status(400).json({
+const getAllUsers = async (req, res) => {
+  try {
+    const { role, search, page = 1, limit = 10 } = req.query;
+
+    const where = {};
+
+    if (role) where.role = role;
+
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { email: { contains: search } },
+      ];
+    }
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        skip,
+        take: parseInt(limit),
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          profilePicture: true,
+          role: true,
+          createdAt: true,
+          _count: {
+            select: {
+              properties: true,
+              appointments: true,
+              favorites: true,
+              reviews: true,
+            },
+          },
+        },
+      }),
+      prisma.user.count({ where }),
+    ]);
+
+    return res.status(200).json({
+      status: true,
+      message: "Users fetched successfully",
+      data: users,
+      pagination: {
+        total,
+        page: parseInt(page),
+        limit: parseInt(limit),
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (error) {
+    console.error("GetAllUsers error:", error);
+    return res.status(500).json({
       status: false,
-      message: "Please provide a valid email address",
+      message: "Internal server error",
     });
   }
+};
+
+// ─── Get User By ID (ADMIN only) ──────────────────────────────────────────────
+
+const getUserById = async (req, res) => {
   try {
-    const user = await prisma.user.create({
-      data: {
-        name,
-        email,
-        phone,
-        password: hashedPassword,
-        role,
+    const { id } = req.params;
+
+    const user = await prisma.user.findUnique({
+      where: { id: parseInt(id) },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        profilePicture: true,
+        role: true,
+        createdAt: true,
+        properties: {
+          select: {
+            id: true,
+            title: true,
+            price: true,
+            status: true,
+            location: true,
+            createdAt: true,
+          },
+        },
+        _count: {
+          select: {
+            properties: true,
+            appointments: true,
+            favorites: true,
+            reviews: true,
+          },
+        },
       },
     });
 
     if (!user) {
       return res.status(404).json({
-        message: "Errror creating user !!!",
+        status: false,
+        message: "User not found",
       });
     }
 
-    res.status(201).json({
+    return res.status(200).json({
+      status: true,
+      message: "User fetched successfully",
       data: user,
-      message: "user created successfully ...",
-      isOk: true,
     });
-  } catch (err) {
-    console.error("Error creating user:", err);
-    res.status(500).json({ message: "Server error", error: err.message });
+  } catch (error) {
+    console.error("GetUserById error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
+    });
   }
 };
 
-exports.getAllUsers = async (req, res) => {
-  try {
-    const users = await prisma.user.findMany();
+// ─── Update Profile (own account) ────────────────────────────────────────────
 
-    if (!users) {
-      return res.status(500).json({
-        message: "error fetching users ...",
+const updateProfile = async (req, res) => {
+  try {
+    const { name, phone } = req.body;
+
+    if (!name && !phone) {
+      return res.status(400).json({
+        status: false,
+        message: "Provide at least one field to update",
       });
     }
 
-    res.status(201).json({
-      data: users,
-      message: "Users fetched successfully ...",
+    const data = {};
+    if (name) data.name = name.trim();
+    if (phone) data.phone = phone.trim();
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        profilePicture: true,
+        role: true,
+        createdAt: true,
+      },
     });
-  } catch (err) {
-    console.error("error fetching users", err);
-    res.status(500).json({
-      message: "server error...",
-      error: err.Message,
+
+    return res.status(200).json({
+      status: true,
+      message: "Profile updated successfully",
+      data: updatedUser,
+    });
+  } catch (error) {
+    console.error("UpdateProfile error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
     });
   }
 };
 
-exports.getUser = async (req, res) => {
+// ─── Upload Profile Picture (own account) ────────────────────────────────────
+
+const uploadProfilePicture = async (req, res) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: {
-        id: Number(req.params.id),
+    if (!req.file) {
+      return res.status(400).json({
+        status: false,
+        message: "No image file provided",
+      });
+    }
+
+    // Delete old profile picture if it exists
+    const currentUser = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { profilePicture: true },
+    });
+
+    if (currentUser?.profilePicture) {
+      const oldPath = path.join(
+        __dirname,
+        "../../uploads",
+        path.basename(currentUser.profilePicture)
+      );
+      if (fs.existsSync(oldPath)) {
+        fs.unlinkSync(oldPath);
+      }
+    }
+
+    const profilePicture = `/uploads/${req.file.filename}`;
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data: { profilePicture },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        profilePicture: true,
+        role: true,
       },
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: "Profile picture updated successfully",
+      data: updatedUser,
+    });
+  } catch (error) {
+    console.error("UploadProfilePicture error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
+    });
+  }
+};
+
+// ─── Update User Role (ADMIN only) ───────────────────────────────────────────
+
+const updateUserRole = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { role } = req.body;
+
+    const allowedRoles = ["USER", "OWNER", "ADMIN"];
+    if (!role || !allowedRoles.includes(role)) {
+      return res.status(400).json({
+        status: false,
+        message: "Invalid role. Must be USER, OWNER or ADMIN",
+      });
+    }
+
+    // Prevent admin from demoting themselves
+    if (parseInt(id) === req.user.id) {
+      return res.status(400).json({
+        status: false,
+        message: "You cannot change your own role",
+      });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: parseInt(id) },
     });
 
     if (!user) {
-      return res.status(500).json({
-        Message: "user not found ...",
+      return res.status(404).json({
+        status: false,
+        message: "User not found",
       });
     }
 
-    res.status(200).json({
-      data: user,
-      message: "user found ...",
-    });
-  } catch (err) {
-    console.log("Error fetching user ...", err);
-    return res.status(500).json({
-      message: "Server error",
-      error: err.Message,
-    });
-  }
-};
-
-exports.updateUser = async (req, res) => {
-  const { id } = req.params;
-
-  const { name, email, profilePicture, password, phone } = req.body;
-  const hashedPassword = await bcrypt.hash(password, saltRounds);
-
-  try {
     const updatedUser = await prisma.user.update({
-      where: {
-        id: parseInt(id, 10),
-      },
-      data: {
-        name,
-        email,
-        password: hashedPassword,
-        phone,
-        profilePicture,
+      where: { id: parseInt(id) },
+      data: { role },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
       },
     });
 
-    if (!updatedUser) {
-      return res.status(400).json({
-        message: "user not found ...",
-      });
-    }
-
-    res.status(201).json({
+    return res.status(200).json({
+      status: true,
+      message: `User role updated to ${role}`,
       data: updatedUser,
-      message: "User updated successfully ...",
     });
-  } catch (err) {
-    console.log("Server error ...", err.message);
+  } catch (error) {
+    console.error("UpdateUserRole error:", error);
     return res.status(500).json({
-      message: "Server error",
+      status: false,
+      message: "Internal server error",
     });
   }
 };
 
-exports.deleteUser = async (req, res) => {
-  const { id } = req.params;
+// ─── Delete Account ───────────────────────────────────────────────────────────
+// User can delete their own account. ADMIN can delete any account.
 
+const deleteUser = async (req, res) => {
   try {
-    const getUser = await prisma.user.findUnique({
-      where: {
-        id: Number(id),
-      },
-    });
+    const { id } = req.params;
+    const targetId = parseInt(id);
 
-    if (!getUser) {
-      return res.status(400).json({
-        message: "User not found , sorry ...",
+    // Only allow self-delete or admin
+    if (req.user.id !== targetId && req.user.role !== "ADMIN") {
+      return res.status(403).json({
+        status: false,
+        message: "You do not have permission to delete this account",
       });
     }
 
-    const deletedUser = await prisma.user.delete({
-      where: {
-        id: Number(id),
-      },
-    });
-
-    if (!deletedUser) {
-      console.log("user not deleted ...");
+    // Prevent admin from deleting themselves
+    if (req.user.role === "ADMIN" && req.user.id === targetId) {
       return res.status(400).json({
-        message: "Error: User not deleted",
+        status: false,
+        message: "Admins cannot delete their own account",
       });
     }
 
-    res.status(201).json({
-      data: deletedUser,
-      message: "User deleted successfully ...",
+    const user = await prisma.user.findUnique({
+      where: { id: targetId },
     });
-  } catch (err) {
-    console.log("Server error ...".err.Message);
 
+    if (!user) {
+      return res.status(404).json({
+        status: false,
+        message: "User not found",
+      });
+    }
+
+    await prisma.user.delete({ where: { id: targetId } });
+
+    return res.status(200).json({
+      status: true,
+      message: "Account deleted successfully",
+    });
+  } catch (error) {
+    console.error("DeleteUser error:", error);
     return res.status(500).json({
-      message: "Server error  ...",
-      error: err.Message,
+      status: false,
+      message: "Internal server error",
     });
   }
+};
+
+module.exports = {
+  getAllUsers,
+  getUserById,
+  updateProfile,
+  uploadProfilePicture,
+  updateUserRole,
+  deleteUser,
 };

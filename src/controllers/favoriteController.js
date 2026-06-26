@@ -1,94 +1,180 @@
-const { PrismaClient } = require("@prisma/client");
+// src/controllers/favoriteController.js
 
+const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 
-//add favorite property
-exports.addFavoriteProperty = async (req, res) => {
-  const { userId, propertyId } = req.body;
+// ─── Toggle Favorite (add if not exists, remove if exists) ────────────────────
 
+const toggleFavorite = async (req, res) => {
   try {
-    const favorite = await prisma.favorite.create({
-      data: {
-        userId,
-        propertyId,
-      },
-    });
+    const { propertyId } = req.body;
 
-    if (!favorite) {
-      return res.status(500).json({
-        message: "ERROR: favorite property not added",
+    if (!propertyId) {
+      return res.status(400).json({
+        status: false,
+        message: "propertyId is required",
       });
     }
 
-    res.status(201).json({
-      data: favorite,
-      message: "Favorite property added successfully ...",
-      isOk: true,
-    });
-  } catch (err) {
-    return res.status(500).json({
-      message: `Server error: ${err.message}`,
-    });
-  }
-};
-
-// Get all favorite properties for a user
-exports.getUserFavorites = async (req, res) => {
-  const { userId } = req.params;
-
-  try {
-    const favorites = await prisma.favorite.findMany({
-      where: { userId: parseInt(userId) },
-      include: {
-        property: {
-          include: {
-            images: true,
-          },
-        },
-      }, // Include property details
+    // Check property exists
+    const property = await prisma.property.findUnique({
+      where: { id: parseInt(propertyId) },
     });
 
-    console.log("fetched", favorites);
+    if (!property) {
+      return res.status(404).json({
+        status: false,
+        message: "Property not found",
+      });
+    }
 
-    res.status(200).json({
-      favorites: favorites,
-      message: "Favorite properties retrieved successfully",
-    });
-  } catch (err) {
-    return res.status(500).json({
-      message: `Server error: ${err.message}`,
-    });
-  }
-};
-// Remove favorite property
-exports.removeFavoriteProperty = async (req, res) => {
-  const { userId, propertyId } = req.body;
-  console.log("userId", userId);
-  try {
-    const favorite = await prisma.favorite.delete({
-      // Delete favorite by composite key: "userId_propertyId" is a virtual column( userId and propertyId )
-
+    // Check if already favorited
+    const existing = await prisma.favorite.findUnique({
       where: {
         userId_propertyId: {
-          userId: parseInt(userId),
+          userId: req.user.id,
           propertyId: parseInt(propertyId),
         },
       },
     });
 
-    if (!favorite) {
-      return res.status(404).json({
-        message: "Favorite property not found",
+    if (existing) {
+      // Remove favorite
+      await prisma.favorite.delete({
+        where: {
+          userId_propertyId: {
+            userId: req.user.id,
+            propertyId: parseInt(propertyId),
+          },
+        },
+      });
+
+      return res.status(200).json({
+        status: true,
+        message: "Property removed from favorites",
+        data: { favorited: false },
       });
     }
 
-    res.status(200).json({
-      message: "Favorite property removed successfully ...",
-      isOk: true,
+    // Add favorite
+    const favorite = await prisma.favorite.create({
+      data: {
+        userId: req.user.id,
+        propertyId: parseInt(propertyId),
+      },
+      include: {
+        property: {
+          select: {
+            id: true,
+            title: true,
+            price: true,
+            location: true,
+          },
+        },
+      },
     });
-  } catch (err) {
+
+    return res.status(201).json({
+      status: true,
+      message: "Property added to favorites",
+      data: { favorited: true, favorite },
+    });
+  } catch (error) {
+    console.error("ToggleFavorite error:", error);
     return res.status(500).json({
-      message: `Server error: ${err.message}`,
+      status: false,
+      message: "Internal server error",
     });
   }
 };
+
+// ─── Get My Favorites (USER) ──────────────────────────────────────────────────
+
+const getMyFavorites = async (req, res) => {
+  try {
+    const { page = 1, limit = 10 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    const [favorites, total] = await Promise.all([
+      prisma.favorite.findMany({
+        where: { userId: req.user.id },
+        skip,
+        take: parseInt(limit),
+        orderBy: { createdAt: "desc" },
+        include: {
+          property: {
+            include: {
+              images: true,
+              features: true,
+              owner: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  phone: true,
+                  profilePicture: true,
+                },
+              },
+              _count: {
+                select: {
+                  reviews: true,
+                  favorites: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.favorite.count({ where: { userId: req.user.id } }),
+    ]);
+
+    return res.status(200).json({
+      status: true,
+      message: "Favorites fetched successfully",
+      data: favorites,
+      pagination: {
+        total,
+        page: parseInt(page),
+        limit: parseInt(limit),
+        totalPages: Math.ceil(total / parseInt(limit)),
+      },
+    });
+  } catch (error) {
+    console.error("GetMyFavorites error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
+    });
+  }
+};
+
+// ─── Check if Property is Favorited ───────────────────────────────────────────
+
+const checkFavorite = async (req, res) => {
+  try {
+    const { propertyId } = req.params;
+
+    const favorite = await prisma.favorite.findUnique({
+      where: {
+        userId_propertyId: {
+          userId: req.user.id,
+          propertyId: parseInt(propertyId),
+        },
+      },
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: "Favorite status fetched",
+      data: { favorited: !!favorite },
+    });
+  } catch (error) {
+    console.error("CheckFavorite error:", error);
+    return res.status(500).json({
+      status: false,
+      message: "Internal server error",
+    });
+  }
+};
+
+module.exports = { toggleFavorite, getMyFavorites, checkFavorite };

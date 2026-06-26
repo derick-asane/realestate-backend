@@ -1,28 +1,26 @@
+// src/routes/userRoutes.js
+
 const express = require("express");
-
 const router = express.Router();
+const {
+  getAllUsers,
+  getUserById,
+  updateProfile,
+  uploadProfilePicture,
+  updateUserRole,
+  deleteUser,
+} = require("../controllers/userController");
+const { protect, restrictTo } = require("../middleware/authMiddleware");
+const { uploadSingle } = require("../services/multer");
 
-const userController = require("../controllers/userController");
-const loginController = require("../controllers/authController");
+// ─── Admin routes ─────────────────────────────────────────────────────────────
+router.get("/",              protect, restrictTo("ADMIN"), getAllUsers);
+router.get("/:id",           protect, restrictTo("ADMIN"), getUserById);
+router.patch("/:id/role",    protect, restrictTo("ADMIN"), updateUserRole);
+router.delete("/:id",        protect, deleteUser);
 
-//route to create a new user
-router.post("/create", userController.createUser);
-
-//route to fetch all users
-router.get("/", userController.getAllUsers);
-
-//route to get a particular user
-router.get("/:id", userController.getUser);
-
-//route to update a particular user
-
-router.put("/update/:id", userController.updateUser);
-
-///route to delete a user
-
-router.delete("/delete/:id", userController.deleteUser);
-
-//route to login a user
-router.post("/auth", loginController.loginUser);
+// ─── Own account routes ───────────────────────────────────────────────────────
+router.put("/profile",       protect, updateProfile);
+router.post("/profile/picture", protect, uploadSingle, uploadProfilePicture);
 
 module.exports = router;
